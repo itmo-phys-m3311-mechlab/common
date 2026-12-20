@@ -21,7 +21,7 @@ use zerocopy::FromBytes;
 
 extern crate alloc;
 
-pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
+pub struct Client<const ID: u32, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 {
     /// To send UDP packets
     pub send: S,
@@ -57,9 +57,6 @@ pub trait NewConnection {
 
 pub trait Connection<H: ClientHandle>: Sized {
     type TakeError;
-
-    /// Unique ID of this device.
-    fn device_id(&self) -> u32;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -108,7 +105,7 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     DiscoverReply(H::Error),
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C, S, A, CRC, H>
+impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<ID, C, S, A, CRC, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -164,7 +161,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
                 C::new(status).map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
 
             let reply = DiscoverClient {
-                id: conn.device_id().into(),
+                id: ID.into(),
                 kind: kind.into(),
                 padding: [0; 12],
             };
@@ -187,7 +184,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         conn_status.ip = from;
         drop(conn_status);
         let reply = DiscoverClient {
-            id: conn.device_id().into(),
+            id: ID.into(),
             kind: 0.into(),
             padding: [0; 12],
         };
@@ -209,7 +206,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for Arc<Client<C, S, A, CRC, H>>
+impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for Arc<Client<ID, C, S, A, CRC, H>>
 {
     type Error = S::Error;
 
