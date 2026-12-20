@@ -21,7 +21,7 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Server<S, A, H, C> {
+pub struct Server<C, S, A, H> {
     /// To send UDP packets
     send: S,
     /// AES suite
@@ -106,7 +106,7 @@ pub enum ServerTakeError<H: ServerHandle, C: Connection<H>> {
 }
 
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
-    Server<S, A, H, C>
+    Server<C, S, A, H>
 {
     /// Initializes a new server.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -233,7 +233,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ServerHandle for &Server<S, A, H, C> {
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ServerHandle for &Server<C, S, A, H> {
     type Error = S::Error;
 
     async fn send<P: ServerPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {

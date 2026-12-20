@@ -18,7 +18,7 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Client<S, A, H, C> {
+pub struct Client<C, S, A, H> {
     /// To send UDP packets
     send: S,
     /// AES suite
@@ -99,7 +99,7 @@ pub enum ClientTakeError<H: ClientHandle, C: Connection<H>> {
 }
 
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
-    Client<S, A, H, C>
+    Client<C, S, A, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -200,7 +200,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ClientHandle for &Client<S, A, H, C> {
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ClientHandle for &Client<C, S, A, H> {
     type Error = S::Error;
 
     async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
