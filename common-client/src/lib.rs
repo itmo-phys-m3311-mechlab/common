@@ -18,7 +18,10 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Client<C, S, A, H> {
+pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, H: Fn()>
+where
+    H::Output: Crc,
+{
     /// To send UDP packets
     send: S,
     /// AES suite
@@ -28,7 +31,7 @@ pub struct Client<C, S, A, H> {
     /// Unique ID of client's packets
     pid: AtomicU32,
     /// Connected server
-    connection: RwLock<Option<C>>,
+    connection: RwLock<Option<C::Output<&'this Self>>>,
 }
 
 pub trait ClientHandle {
@@ -41,12 +44,18 @@ pub trait ClientHandle {
     ) -> impl Future<Output = Result<(), Self::Error>>;
 }
 
-pub trait Connection<H: ClientHandle>: Sized {
-    type NewError;
-    type TakeError;
+pub trait NewConnection {
+    type Error;
+    type Output<H: ClientHandle>: Connection<H>;
 
     /// Create connection to a server.
-    fn new(status: ConnectionStatus<H>) -> Result<(u32, Self), Self::NewError>;
+    fn new<H: ClientHandle>(
+        status: ConnectionStatus<H>,
+    ) -> Result<(u32, Self::Output<H>), Self::Error>;
+}
+
+pub trait Connection<H: ClientHandle>: Sized {
+    type TakeError;
 
     /// Unique ID of this device.
     fn device_id(&self) -> u32;
@@ -81,7 +90,7 @@ impl<H: ClientHandle> ConnectionStatus<H> {
     }
 }
 
-pub enum ClientTakeError<H: ClientHandle, C: Connection<H>> {
+pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     /// Invalid [packet](Packet) format
     InvalidPacket { from: Ipv4Addr },
     /// Invalid [server discover](DiscoverServer) format
@@ -91,15 +100,16 @@ pub enum ClientTakeError<H: ClientHandle, C: Connection<H>> {
     /// Repeated packet ID from known server
     InvalidPid { old: u32, got: u32 },
     /// Could not initialize [new connection](Connection::new).
-    ConnectionNew { from: Ipv4Addr, error: C::NewError },
+    ConnectionNew { from: Ipv4Addr, error: C::Error },
     /// Could not [take packet](Connection::take).
-    ConnectionTake(C::TakeError),
+    ConnectionTake(<C::Output<H> as Connection<H>>::TakeError),
     /// Could not send reply to a server discovery
     DiscoverReply(H::Error),
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
-    Client<C, S, A, H>
+impl<'this, S: TakePacket, A: Aes, H: Fn(), C: NewConnection> Client<'this, C, S, A, H>
+where
+    H::Output: Crc,
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -114,10 +124,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
 
     /// Handles raw packet coming from some host.
     pub async fn take(
-        &self,
+        &'this self,
         from: Ipv4Addr,
         data: &mut [u8],
-    ) -> Result<(), ClientTakeError<&Self, C>> {
+    ) -> Result<(), ClientTakeError<&'this Self, C>> {
         let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
             return Err(ClientTakeError::InvalidPacket { from });
         };
@@ -200,7 +210,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ClientHandle for &Client<C, S, A, H> {
+impl<S: TakePacket, A: Aes, H: Fn(), C: NewConnection> ClientHandle for &Client<'_, C, S, A, H>
+where
+    H::Output: Crc,
+{
     type Error = S::Error;
 
     async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {

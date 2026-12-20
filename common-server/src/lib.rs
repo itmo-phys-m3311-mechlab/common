@@ -21,7 +21,10 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Server<C, S, A, H> {
+pub struct Server<'this, C: NewConnection, S: TakePacket, A: Aes, H: Fn()>
+where
+    H::Output: Crc,
+{
     /// To send UDP packets
     send: S,
     /// AES suite
@@ -30,7 +33,7 @@ pub struct Server<C, S, A, H> {
     hash: H,
     /// Unique ID of server's packets
     pid: AtomicU32,
-    data: RwLock<ServerData<C>>,
+    data: RwLock<ServerData<C::Output<&'this Self>>>,
 }
 
 pub trait ServerHandle {
@@ -71,26 +74,33 @@ impl<H: ServerHandle> ConnectionStatus<H> {
     }
 }
 
-/// Connection to a single client.
-pub trait Connection<S: ServerHandle>: Sized {
-    type NewError;
-    type TakeError;
+pub trait NewConnection {
+    type Error;
+    type Output<H: ServerHandle>: Connection<H>;
 
     /// Create connection to a new client.
-    fn new(kind: u32, status: ConnectionStatus<S>) -> Result<Self, Self::NewError>;
+    fn new<H: ServerHandle>(
+        kind: u32,
+        status: ConnectionStatus<H>,
+    ) -> Result<Self::Output<H>, Self::Error>;
+}
+
+/// Connection to a single client.
+pub trait Connection<H: ServerHandle>: Sized {
+    type TakeError;
 
     /// Connection status, used by protocol implementation.
-    fn status(&self) -> impl Deref<Target = ConnectionStatus<S>>;
+    fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
 
     /// Connection status, used by protocol implementation.
-    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<S>>;
+    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<H>>;
 
     /// Handle a packet sent by device.
     fn take(&self, kind: u32, data: &mut [u8])
     -> impl Future<Output = Result<(), Self::TakeError>>;
 }
 
-pub enum ServerTakeError<H: ServerHandle, C: Connection<H>> {
+pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     /// Invalid [packet](Packet) format
     InvalidPacket { from: Ipv4Addr },
     /// Invalid [client discover](DiscoverClient) format
@@ -100,13 +110,17 @@ pub enum ServerTakeError<H: ServerHandle, C: Connection<H>> {
     /// Repeated packet ID from known device
     InvalidPid { id: u32, old: u32, got: u32 },
     /// Could not initialize [new connection](Connection::new).
-    ConnectionNew { from: Ipv4Addr, error: C::NewError },
+    ConnectionNew { from: Ipv4Addr, error: C::Error },
     /// Could not [take packet](Connection::take).
-    ConnectionTake { id: u32, error: C::TakeError },
+    ConnectionTake {
+        id: u32,
+        error: <C::Output<H> as Connection<H>>::TakeError,
+    },
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
-    Server<C, S, A, H>
+impl<'this, S: TakePacket, A: Aes, H: Fn(), C: NewConnection> Server<'this, C, S, A, H>
+where
+    H::Output: Crc,
 {
     /// Initializes a new server.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -125,10 +139,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
 
     /// Handles raw packet coming from some device.
     pub async fn take(
-        &self,
+        &'this self,
         from: Ipv4Addr,
         data: &mut [u8],
-    ) -> Result<(), ServerTakeError<&Self, C>> {
+    ) -> Result<(), ServerTakeError<&'this Self, C>> {
         let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
             return Err(ServerTakeError::InvalidPacket { from });
         };
@@ -233,7 +247,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ServerHandle for &Server<C, S, A, H> {
+impl<S: TakePacket, A: Aes, H: Fn(), C: NewConnection> ServerHandle for &Server<'_, C, S, A, H>
+where
+    H::Output: Crc,
+{
     type Error = S::Error;
 
     async fn send<P: ServerPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
