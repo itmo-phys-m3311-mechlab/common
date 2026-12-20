@@ -1,0 +1,232 @@
+#![no_std]
+
+extern crate alloc;
+
+use core::{
+    net::Ipv4Addr,
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use alloc::collections::BTreeMap;
+use common::{
+    cipher::{Aes, Crc},
+    io::TakePacket,
+    packet::{OwnedPacket, Packet, check_pid},
+    payload::{
+        Payload, ServerPayload,
+        discover::{DiscoverClient, DiscoverServer},
+    },
+};
+use conc_util::sync::RwLock;
+use zerocopy::FromBytes;
+
+pub struct Server<S, A, H, C> {
+    /// To send UDP packets
+    send: S,
+    /// AES suite
+    aes: A,
+    /// CRC suite
+    hash: H,
+    /// Unique ID of server's packets
+    pid: AtomicU32,
+    data: RwLock<ServerData<C>>,
+}
+
+pub trait ServerHandle {
+    type Error;
+
+    fn send<P: ServerPayload>(
+        &self,
+        to: Ipv4Addr,
+        payload: P,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+}
+
+struct ServerData<C> {
+    /// Connected devices
+    pub connections: BTreeMap<u32, C>,
+    /// Current device IDs for addresses
+    pub device_ids: BTreeMap<Ipv4Addr, u32>,
+    /// How many discoveries were done, used to check if client is live
+    pub discover_count: u8,
+}
+
+/// Protocol status of a given connection.
+pub struct ConnectionStatus<H> {
+    /// Current address
+    ip: Ipv4Addr,
+    /// Last received packet ID
+    pid: AtomicU32,
+    /// The last replied discovery, used to check if client is live
+    discover_count: u8,
+    /// Reference to server to send packets back
+    server: H,
+}
+
+impl<H: ServerHandle> ConnectionStatus<H> {
+    /// Send a packet to the device.
+    pub async fn take<P: ServerPayload>(&self, payload: P) -> Result<(), H::Error> {
+        self.server.send(self.ip, payload).await
+    }
+}
+
+/// Connection to a single client.
+pub trait Connection<S: ServerHandle>: Sized {
+    type NewError;
+    type TakeError;
+
+    /// Create connection to a new client.
+    fn new(kind: u32, status: ConnectionStatus<S>) -> Result<Self, Self::NewError>;
+
+    /// Connection status, used by protocol implementation.
+    fn status(&self) -> impl Deref<Target = ConnectionStatus<S>>;
+
+    /// Connection status, used by protocol implementation.
+    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<S>>;
+
+    /// Handle a packet sent by device.
+    fn take(&self, kind: u32, data: &mut [u8])
+    -> impl Future<Output = Result<(), Self::TakeError>>;
+}
+
+pub enum ServerTakeError<H: ServerHandle, C: Connection<H>> {
+    /// Invalid [packet](Packet) format
+    InvalidPacket { from: Ipv4Addr },
+    /// Invalid [client discover](DiscoverClient) format
+    InvalidDiscover,
+    /// Receiving non-discovery data from unknown IP
+    UnconnectedIp { from: Ipv4Addr },
+    /// Repeated packet ID from known device
+    InvalidPid { id: u32, old: u32, got: u32 },
+    /// Could not initialize [new connection](Connection::new).
+    ConnectionNew { from: Ipv4Addr, error: C::NewError },
+    /// Could not [take packet](Connection::take).
+    ConnectionTake { id: u32, error: C::TakeError },
+}
+
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
+    Server<S, A, H, C>
+{
+    /// Handles raw packet coming from some device.
+    pub async fn take(
+        &self,
+        from: Ipv4Addr,
+        data: &mut [u8],
+    ) -> Result<(), ServerTakeError<&Self, C>> {
+        let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
+            return Err(ServerTakeError::InvalidPacket { from });
+        };
+
+        // usual packets go to underlying connection
+        if packet.kind().get() != DiscoverClient::KIND {
+            let data = self.data.read();
+
+            let id = *data
+                .device_ids
+                .get(&from)
+                .ok_or(ServerTakeError::UnconnectedIp { from })?;
+            let conn = data
+                .connections
+                .get(&id)
+                .expect("Mismatch between device IDs and connections");
+
+            let got = packet.pid().get();
+            check_pid(&conn.status().pid, got).map_err(|old| ServerTakeError::InvalidPid {
+                id,
+                old,
+                got,
+            })?;
+
+            return conn
+                .take(packet.kind().get(), packet.data_mut())
+                .await
+                .map_err(|error| ServerTakeError::ConnectionTake { id, error });
+        }
+
+        let pid = packet.pid().get();
+        let discover = DiscoverClient::mut_from_bytes(packet.data_mut())
+            .map_err(|_| ServerTakeError::InvalidDiscover)?;
+        let id = discover.id.get();
+
+        let mut data = self.data.write();
+        let ServerData {
+            connections,
+            device_ids,
+            discover_count,
+        } = &mut *data;
+
+        // establish new connection
+        if discover.kind.get() != 0 {
+            let status = ConnectionStatus {
+                ip: from,
+                pid: pid.into(),
+                discover_count: *discover_count,
+                server: self,
+            };
+            let conn = C::new(discover.kind.get(), status)
+                .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
+            connections.insert(id, conn);
+            device_ids.insert(from, id);
+            return Ok(());
+        }
+
+        // refresh existing connection
+        let conn = connections
+            .get_mut(&id)
+            .expect("Mismatch between device IDs and connections");
+
+        check_pid(&conn.status().pid, pid).map_err(|old| ServerTakeError::InvalidPid {
+            id,
+            old,
+            got: pid,
+        })?;
+
+        let mut conn_status = conn.status_mut();
+        conn_status.discover_count = *discover_count;
+        // migrate to a new IP
+        let old_ip = core::mem::replace(&mut conn_status.ip, from);
+        if old_ip != from {
+            device_ids.remove(&old_ip);
+            device_ids.insert(from, id);
+        }
+
+        Ok(())
+    }
+
+    /// Sends a discovery packet to verify all live connections.
+    pub async fn discover(&self) -> Result<(), S::Error> {
+        let mut data = self.data.write();
+        let ServerData {
+            device_ids,
+            discover_count,
+            connections,
+        } = &mut *data;
+
+        connections.retain(|_, conn| {
+            if conn.status().discover_count != *discover_count {
+                device_ids.remove(&conn.status().ip);
+                return false;
+            }
+            true
+        });
+        *discover_count = discover_count.wrapping_add(1);
+        drop(data);
+
+        let discover = DiscoverServer::default();
+        self.send(Ipv4Addr::BROADCAST, discover).await
+    }
+}
+
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ServerHandle for &Server<S, A, H, C> {
+    type Error = S::Error;
+
+    async fn send<P: ServerPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
+        let pid = self.pid.fetch_add(1, Ordering::SeqCst).into();
+        let mut payload = OwnedPacket::new(pid, payload);
+        let data = payload
+            .as_packet_mut()
+            .encode(self.aes.encrypt(), (self.hash)());
+        self.send.take(to, data).await
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "common-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "../common" }
+conc-util = { version = "0.7.0", default-features = false }
+zerocopy = "0.8.66"

@@ -1,0 +1,205 @@
+#![no_std]
+
+use core::{
+    net::Ipv4Addr,
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use common::{
+    cipher::{Aes, Crc},
+    io::TakePacket,
+    packet::{OwnedPacket, Packet, check_pid},
+    payload::{
+        ClientPayload, Payload,
+        discover::{DiscoverClient, DiscoverServer},
+    },
+};
+use conc_util::sync::RwLock;
+use zerocopy::FromBytes;
+
+pub struct Client<S, A, H, C> {
+    /// To send UDP packets
+    send: S,
+    /// AES suite
+    aes: A,
+    /// CRC suite
+    hash: H,
+    /// Unique ID of client's packets
+    pid: AtomicU32,
+    /// Connected server
+    connection: RwLock<Option<C>>,
+}
+
+pub trait ClientHandle {
+    type Error;
+
+    fn send<P: ClientPayload>(
+        &self,
+        to: Ipv4Addr,
+        payload: P,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+}
+
+pub trait Connection<H: ClientHandle>: Sized {
+    type NewError;
+    type TakeError;
+
+    /// Create connection to a server.
+    fn new(status: ConnectionStatus<H>) -> Result<(u32, Self), Self::NewError>;
+
+    /// Unique ID of this device.
+    fn device_id(&self) -> u32;
+
+    /// Connection status, used by protocol implementation.
+    fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
+
+    /// Connection status, used by protocol implementation.
+    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<H>>;
+
+    /// Handle a packet sent by a server.
+    fn take(&self, kind: u32, data: &mut [u8])
+    -> impl Future<Output = Result<(), Self::TakeError>>;
+}
+
+/// Protocol status of a connection.
+pub struct ConnectionStatus<H> {
+    /// Current address
+    ip: Ipv4Addr,
+    /// Last received packet ID
+    pid: AtomicU32,
+    /// Whether server send discovery last time
+    discovered: bool,
+    /// Reference to client to send packets back
+    client: H,
+}
+
+impl<H: ClientHandle> ConnectionStatus<H> {
+    /// Send a packet to the server.
+    pub async fn take<P: ClientPayload>(&self, payload: P) -> Result<(), H::Error> {
+        self.client.send(self.ip, payload).await
+    }
+}
+
+pub enum ClientTakeError<H: ClientHandle, C: Connection<H>> {
+    /// Invalid [packet](Packet) format
+    InvalidPacket { from: Ipv4Addr },
+    /// Invalid [server discover](DiscoverServer) format
+    InvalidDiscover,
+    /// Receiving non-discovery data without being connected
+    NotConnected { from: Ipv4Addr },
+    /// Repeated packet ID from known server
+    InvalidPid { old: u32, got: u32 },
+    /// Could not initialize [new connection](Connection::new).
+    ConnectionNew { from: Ipv4Addr, error: C::NewError },
+    /// Could not [take packet](Connection::take).
+    ConnectionTake(C::TakeError),
+    /// Could not send reply to a server discovery
+    DiscoverReply(H::Error),
+}
+
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
+    Client<S, A, H, C>
+{
+    /// Handles raw packet coming from some host.
+    pub async fn take(
+        &self,
+        from: Ipv4Addr,
+        data: &mut [u8],
+    ) -> Result<(), ClientTakeError<&Self, C>> {
+        let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
+            return Err(ClientTakeError::InvalidPacket { from });
+        };
+
+        // usual packets go to underlying connection
+        if packet.kind().get() != DiscoverServer::KIND {
+            let connection = self.connection.read();
+            let Some(conn) = connection.as_ref() else {
+                return Err(ClientTakeError::NotConnected { from });
+            };
+
+            let got = packet.pid().get();
+            check_pid(&conn.status().pid, got)
+                .map_err(|old| ClientTakeError::InvalidPid { old, got })?;
+
+            return conn
+                .take(packet.kind().get(), packet.data_mut())
+                .await
+                .map_err(ClientTakeError::ConnectionTake);
+        }
+
+        DiscoverServer::mut_from_bytes(packet.data_mut())
+            .map_err(|_| ClientTakeError::InvalidDiscover)?;
+
+        let mut connection = self.connection.write();
+        // establish new connection
+        let Some(conn) = connection.as_mut() else {
+            let status = ConnectionStatus {
+                ip: from,
+                pid: packet.pid().get().into(),
+                discovered: true,
+                client: self,
+            };
+            let (kind, conn) =
+                C::new(status).map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
+
+            let reply = DiscoverClient {
+                id: conn.device_id().into(),
+                kind: kind.into(),
+                padding: [0; 12],
+            };
+            *connection = Some(conn);
+            drop(connection);
+
+            return self
+                .send(from, reply)
+                .await
+                .map_err(ClientTakeError::DiscoverReply);
+        };
+
+        // refresh existing connection
+        let mut conn_status = conn.status_mut();
+        
+        let got = packet.pid().get();
+        check_pid(&conn_status.pid, got)
+            .map_err(|old| ClientTakeError::InvalidPid { old, got })?;
+
+        conn_status.discovered = true;
+        conn_status.ip = from;
+        drop(conn_status);
+        let reply = DiscoverClient {
+            id: conn.device_id().into(),
+            kind: 0.into(),
+            padding: [0; 12],
+        };
+        drop(connection);
+
+        self.send(from, reply)
+            .await
+            .map_err(ClientTakeError::DiscoverReply)
+    }
+
+    /// Ensures that connection with server is live.
+    pub fn discover(&self) {
+        let mut lock = self.connection.write();
+        if let Some(conn) = lock.as_mut()
+            && !core::mem::replace(&mut conn.status_mut().discovered, false)
+        {
+            lock.take();
+        }
+    }
+}
+
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C> ClientHandle for &Client<S, A, H, C> {
+    type Error = S::Error;
+
+    async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
+        let pid = self.pid.fetch_add(1, Ordering::SeqCst);
+
+        let mut payload = OwnedPacket::new(pid, payload);
+        let data = payload
+            .as_packet_mut()
+            .encode(self.aes.encrypt(), (self.hash)());
+        self.send.take(to, data).await
+    }
+}
