@@ -52,7 +52,7 @@ pub trait NewConnection {
     /// Create connection to a server.
     fn new<H: ClientHandle>(
         status: ConnectionStatus<H>,
-    ) -> Result<(u32, Self::Output<H>), Self::Error>;
+    ) -> impl Future<Output = Result<(u32, Self::Output<H>), Self::Error>>;
 }
 
 pub trait Connection<H: ClientHandle>: Sized {
@@ -105,7 +105,8 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     DiscoverReply(H::Error),
 }
 
-impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<ID, C, S, A, CRC, H>
+impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection>
+    Client<ID, C, S, A, CRC, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -157,8 +158,9 @@ impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConne
                 discovered: true,
                 client: self.clone(),
             };
-            let (kind, conn) =
-                C::new(status).map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
+            let (kind, conn) = C::new(status)
+                .await
+                .map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
 
             let reply = DiscoverClient {
                 id: ID.into(),
@@ -206,7 +208,8 @@ impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConne
     }
 }
 
-impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for Arc<Client<ID, C, S, A, CRC, H>>
+impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle
+    for Arc<Client<ID, C, S, A, CRC, H>>
 {
     type Error = S::Error;
 

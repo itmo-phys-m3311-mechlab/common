@@ -83,7 +83,7 @@ pub trait NewConnection {
     fn new<H: ServerHandle>(
         kind: u32,
         status: ConnectionStatus<H>,
-    ) -> Result<Self::Output<H>, Self::Error>;
+    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
 }
 
 /// Connection to a single client.
@@ -222,6 +222,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
                 server: self.clone(),
             };
             let conn = C::new(discover.kind.get(), status)
+                .await
                 .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
             connections.insert(id, conn);
             device_ids.insert(from, id);
