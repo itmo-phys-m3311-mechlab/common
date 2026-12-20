@@ -26,7 +26,7 @@ where
     H::Output: Crc,
 {
     /// To send UDP packets
-    send: S,
+    pub send: S,
     /// AES suite
     aes: A,
     /// CRC suite

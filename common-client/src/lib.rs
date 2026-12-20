@@ -21,7 +21,7 @@ use zerocopy::FromBytes;
 pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 {
     /// To send UDP packets
-    send: S,
+    pub send: S,
     /// AES suite
     aes: A,
     /// CRC suite
