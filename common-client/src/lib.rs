@@ -18,9 +18,7 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, H: Fn()>
-where
-    H::Output: Crc,
+pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 {
     /// To send UDP packets
     send: S,
@@ -107,9 +105,7 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     DiscoverReply(H::Error),
 }
 
-impl<'this, S: TakePacket, A: Aes, H: Fn(), C: NewConnection> Client<'this, C, S, A, H>
-where
-    H::Output: Crc,
+impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<'this, C, S, A, CRC, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -210,9 +206,7 @@ where
     }
 }
 
-impl<S: TakePacket, A: Aes, H: Fn(), C: NewConnection> ClientHandle for &Client<'_, C, S, A, H>
-where
-    H::Output: Crc,
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for &Client<'_, C, S, A, CRC, H>
 {
     type Error = S::Error;
 

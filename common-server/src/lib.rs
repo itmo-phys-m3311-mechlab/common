@@ -21,7 +21,7 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Server<'this, C: NewConnection, S: TakePacket, A: Aes, H: Fn()>
+pub struct Server<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 where
     H::Output: Crc,
 {
@@ -118,9 +118,7 @@ pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     },
 }
 
-impl<'this, S: TakePacket, A: Aes, H: Fn(), C: NewConnection> Server<'this, C, S, A, H>
-where
-    H::Output: Crc,
+impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<'this, C, S, A, CRC, H>
 {
     /// Initializes a new server.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -247,9 +245,7 @@ where
     }
 }
 
-impl<S: TakePacket, A: Aes, H: Fn(), C: NewConnection> ServerHandle for &Server<'_, C, S, A, H>
-where
-    H::Output: Crc,
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHandle for &Server<'_, C, S, A, CRC, H>
 {
     type Error = S::Error;
 
