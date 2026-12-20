@@ -21,8 +21,15 @@ use zerocopy::FromBytes;
 
 extern crate alloc;
 
-pub struct Client<const ID: u32, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
-{
+pub struct Client<
+    const KIND: u32,
+    const ID: u32,
+    C: NewConnection,
+    S: TakePacket,
+    A: Aes,
+    CRC: Crc,
+    H: Fn() -> CRC,
+> {
     /// To send UDP packets
     pub send: S,
     /// AES suite
@@ -52,7 +59,7 @@ pub trait NewConnection {
     /// Create connection to a server.
     fn new<H: ClientHandle>(
         status: ConnectionStatus<H>,
-    ) -> impl Future<Output = Result<(u32, Self::Output<H>), Self::Error>>;
+    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
 }
 
 pub trait Connection<H: ClientHandle>: Sized {
@@ -105,8 +112,15 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     DiscoverReply(H::Error),
 }
 
-impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection>
-    Client<ID, C, S, A, CRC, H>
+impl<
+    const KIND: u32,
+    const ID: u32,
+    S: TakePacket,
+    A: Aes,
+    CRC: Crc,
+    H: Fn() -> CRC,
+    C: NewConnection,
+> Client<KIND, ID, C, S, A, CRC, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -158,22 +172,24 @@ impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConne
                 discovered: true,
                 client: self.clone(),
             };
-            let (kind, conn) = C::new(status)
-                .await
-                .map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
 
             let reply = DiscoverClient {
                 id: ID.into(),
-                kind: kind.into(),
+                kind: KIND.into(),
                 padding: [0; 12],
             };
+            self.send(from, reply)
+                .await
+                .map_err(ClientTakeError::DiscoverReply)?;
+
+            let conn = C::new(status)
+                .await
+                .map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
+
             *connection = Some(conn);
             drop(connection);
 
-            return self
-                .send(from, reply)
-                .await
-                .map_err(ClientTakeError::DiscoverReply);
+            return Ok(());
         };
 
         // refresh existing connection
@@ -208,8 +224,15 @@ impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConne
     }
 }
 
-impl<const ID: u32, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle
-    for Arc<Client<ID, C, S, A, CRC, H>>
+impl<
+    const KIND: u32,
+    const ID: u32,
+    S: TakePacket,
+    A: Aes,
+    CRC: Crc,
+    H: Fn() -> CRC,
+    C: NewConnection,
+> ClientHandle for Arc<Client<KIND, ID, C, S, A, CRC, H>>
 {
     type Error = S::Error;
 
