@@ -3,12 +3,13 @@
 extern crate alloc;
 
 use core::{
+    fmt::Debug,
     net::Ipv4Addr,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, sync::Arc};
 use common::{
     cipher::{Aes, Crc},
     io::TakePacket,
@@ -21,7 +22,7 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Server<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
+pub struct Server<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 where
     H::Output: Crc,
 {
@@ -33,7 +34,7 @@ where
     hash: H,
     /// Unique ID of server's packets
     pid: AtomicU32,
-    data: RwLock<ServerData<C::Output<&'this Self>>>,
+    data: RwLock<ServerData<C::Output<Arc<Self>>>>,
 }
 
 pub trait ServerHandle {
@@ -75,7 +76,7 @@ impl<H: ServerHandle> ConnectionStatus<H> {
 }
 
 pub trait NewConnection {
-    type Error;
+    type Error: Debug;
     type Output<H: ServerHandle>: Connection<H>;
 
     /// Create connection to a new client.
@@ -87,7 +88,7 @@ pub trait NewConnection {
 
 /// Connection to a single client.
 pub trait Connection<H: ServerHandle>: Sized {
-    type TakeError;
+    type TakeError: Debug;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -118,7 +119,38 @@ pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     },
 }
 
-impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<'this, C, S, A, CRC, H>
+impl<H: ServerHandle, C: NewConnection> Debug for ServerTakeError<H, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidPacket { from } => {
+                f.debug_struct("InvalidPacket").field("from", from).finish()
+            }
+            Self::InvalidDiscover => write!(f, "InvalidDiscover"),
+            Self::UnconnectedIp { from } => {
+                f.debug_struct("UnconnectedIp").field("from", from).finish()
+            }
+            Self::InvalidPid { id, old, got } => f
+                .debug_struct("InvalidPid")
+                .field("id", id)
+                .field("old", old)
+                .field("got", got)
+                .finish(),
+            Self::ConnectionNew { from, error } => f
+                .debug_struct("ConnectionNew")
+                .field("from", from)
+                .field("error", error)
+                .finish(),
+            Self::ConnectionTake { id, error } => f
+                .debug_struct("ConnectionTake")
+                .field("id", id)
+                .field("error", error)
+                .finish(),
+        }
+    }
+}
+
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection>
+    Server<C, S, A, CRC, H>
 {
     /// Initializes a new server.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -137,10 +169,10 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> S
 
     /// Handles raw packet coming from some device.
     pub async fn take(
-        &'this self,
+        self: &Arc<Self>,
         from: Ipv4Addr,
         data: &mut [u8],
-    ) -> Result<(), ServerTakeError<&'this Self, C>> {
+    ) -> Result<(), ServerTakeError<Arc<Self>, C>> {
         let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
             return Err(ServerTakeError::InvalidPacket { from });
         };
@@ -189,7 +221,7 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> S
                 ip: from,
                 pid: pid.into(),
                 discover_count: *discover_count,
-                server: self,
+                server: self.clone(),
             };
             let conn = C::new(discover.kind.get(), status)
                 .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
@@ -222,7 +254,7 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> S
     }
 
     /// Sends a discovery packet to verify all live connections.
-    pub async fn discover(&self) -> Result<(), S::Error> {
+    pub async fn discover(self: &Arc<Self>) -> Result<(), S::Error> {
         let mut data = self.data.write();
         let ServerData {
             device_ids,
@@ -245,7 +277,8 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> S
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHandle for &Server<'_, C, S, A, CRC, H>
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHandle
+    for Arc<Server<C, S, A, CRC, H>>
 {
     type Error = S::Error;
 
