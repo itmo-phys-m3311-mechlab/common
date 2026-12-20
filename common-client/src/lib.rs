@@ -101,6 +101,17 @@ pub enum ClientTakeError<H: ClientHandle, C: Connection<H>> {
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
     Client<S, A, H, C>
 {
+    /// Initializes a new client.
+    pub fn new(send: S, aes: A, hash: H) -> Self {
+        Self {
+            send,
+            aes,
+            hash,
+            pid: AtomicU32::new(0),
+            connection: RwLock::new(None),
+        }
+    }
+
     /// Handles raw packet coming from some host.
     pub async fn take(
         &self,
@@ -159,10 +170,9 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a 
 
         // refresh existing connection
         let mut conn_status = conn.status_mut();
-        
+
         let got = packet.pid().get();
-        check_pid(&conn_status.pid, got)
-            .map_err(|old| ClientTakeError::InvalidPid { old, got })?;
+        check_pid(&conn_status.pid, got).map_err(|old| ClientTakeError::InvalidPid { old, got })?;
 
         conn_status.discovered = true;
         conn_status.ip = from;

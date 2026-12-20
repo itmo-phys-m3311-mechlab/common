@@ -108,6 +108,21 @@ pub enum ServerTakeError<H: ServerHandle, C: Connection<H>> {
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: for<'a> Connection<&'a Self>>
     Server<S, A, H, C>
 {
+    /// Initializes a new server.
+    pub fn new(send: S, aes: A, hash: H) -> Self {
+        Self {
+            send,
+            aes,
+            hash,
+            pid: AtomicU32::new(0),
+            data: RwLock::new(ServerData {
+                connections: BTreeMap::new(),
+                device_ids: BTreeMap::new(),
+                discover_count: 0,
+            }),
+        }
+    }
+
     /// Handles raw packet coming from some device.
     pub async fn take(
         &self,
