@@ -149,9 +149,7 @@ impl<H: ServerHandle, C: NewConnection> Debug for ServerTakeError<H, C> {
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection>
-    Server<C, S, A, CRC, H>
-{
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C, S, A, CRC, H> {
     /// Initializes a new server.
     pub fn new(send: S, aes: A, hash: H) -> Self {
         Self {
@@ -272,7 +270,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection>
         *discover_count = discover_count.wrapping_add(1);
         drop(data);
 
-        let discover = DiscoverServer::default();
+        let discover = DiscoverServer { padding: [0; 4] };
         self.send(Ipv4Addr::BROADCAST, discover).await
     }
 }

@@ -6,6 +6,7 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use alloc::sync::Arc;
 use common::{
     cipher::{Aes, Crc},
     io::TakePacket,
@@ -18,7 +19,9 @@ use common::{
 use conc_util::sync::RwLock;
 use zerocopy::FromBytes;
 
-pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
+extern crate alloc;
+
+pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 {
     /// To send UDP packets
     pub send: S,
@@ -29,7 +32,7 @@ pub struct Client<'this, C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: F
     /// Unique ID of client's packets
     pid: AtomicU32,
     /// Connected server
-    connection: RwLock<Option<C::Output<&'this Self>>>,
+    connection: RwLock<Option<C::Output<Arc<Self>>>>,
 }
 
 pub trait ClientHandle {
@@ -105,7 +108,7 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     DiscoverReply(H::Error),
 }
 
-impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<'this, C, S, A, CRC, H>
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C, S, A, CRC, H>
 {
     /// Initializes a new client.
     pub fn new(send: S, aes: A, hash: H) -> Self {
@@ -120,10 +123,10 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> C
 
     /// Handles raw packet coming from some host.
     pub async fn take(
-        &'this self,
+        self: &Arc<Self>,
         from: Ipv4Addr,
         data: &mut [u8],
-    ) -> Result<(), ClientTakeError<&'this Self, C>> {
+    ) -> Result<(), ClientTakeError<Arc<Self>, C>> {
         let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
             return Err(ClientTakeError::InvalidPacket { from });
         };
@@ -155,7 +158,7 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> C
                 ip: from,
                 pid: packet.pid().get().into(),
                 discovered: true,
-                client: self,
+                client: self.clone(),
             };
             let (kind, conn) =
                 C::new(status).map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
@@ -206,7 +209,7 @@ impl<'this, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> C
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for &Client<'_, C, S, A, CRC, H>
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle for Arc<Client<C, S, A, CRC, H>>
 {
     type Error = S::Error;
 

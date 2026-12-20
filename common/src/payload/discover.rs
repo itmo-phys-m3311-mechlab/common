@@ -1,7 +1,7 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, little_endian::U32};
 
 #[repr(C)]
-#[derive(Unaligned, FromBytes, IntoBytes, KnownLayout, Immutable, Default)]
+#[derive(Unaligned, FromBytes, IntoBytes, KnownLayout, Immutable)]
 pub struct DiscoverServer {
     /// Making the whole packet 16 bytes long.
     pub padding: [u8; 4],
