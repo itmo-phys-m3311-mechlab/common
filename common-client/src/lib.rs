@@ -259,6 +259,16 @@ impl<
             lock.take();
         }
     }
+
+    /// Borrows current connection.
+    pub fn connection(&self) -> impl Deref<Target = Option<C::Output<impl ClientHandle>>> {
+        self.connection.read()
+    }
+
+    /// Borrows current connection mutably.
+    pub fn connection_mut(&self) -> impl DerefMut<Target = Option<C::Output<impl ClientHandle>>> {
+        self.connection.write()
+    }
 }
 
 impl<
