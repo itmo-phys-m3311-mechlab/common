@@ -19,7 +19,7 @@ use common::{
     },
 };
 use conc_util::sync::RwLock;
-use defmt::trace;
+use defmt::{info, trace};
 use zerocopy::FromBytes;
 
 extern crate alloc;
@@ -216,7 +216,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         let mut connection = self.connection.write();
         // establish new connection
         let Some(conn) = connection.as_mut() else {
-            trace!("Packet is discover new");
+            info!("Server connected from {}", from);
             let status = ConnectionStatus {
                 ip: from,
                 pid: packet.pid().get().into(),
@@ -253,7 +253,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         check_pid(&conn_status.pid, got).map_err(|old| ClientTakeError::InvalidPid { old, got })?;
 
         conn_status.discovered = true;
-        conn_status.ip = from;
+        if from != conn_status.ip {
+            info!("Server moved from {} to {}", conn_status.ip, from);
+            conn_status.ip = from;
+        }
         drop(conn_status);
         let reply = DiscoverClient {
             id: self.id.into(),
@@ -273,6 +276,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         if let Some(conn) = lock.as_mut()
             && !core::mem::replace(&mut conn.status_mut().discovered, false)
         {
+            info!("Server disconnected from {}", conn.status().ip);
             lock.take();
         }
     }

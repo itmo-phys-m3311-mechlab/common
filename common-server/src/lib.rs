@@ -21,7 +21,7 @@ use common::{
     },
 };
 use conc_util::sync::RwLock;
-use defmt::trace;
+use defmt::{info, trace};
 use zerocopy::FromBytes;
 
 pub struct Server<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
@@ -254,6 +254,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
 
         // establish new connection
         if discover.kind.get() != 0 {
+            info!("Device {} new at {}", id, from);
             let status = ConnectionStatus {
                 ip: from,
                 pid: pid.into(),
@@ -286,6 +287,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
         // migrate to a new IP
         let old_ip = core::mem::replace(&mut conn_status.ip, from);
         if old_ip != from {
+            info!("Device {} move from {} to {}", id, old_ip, from);
             device_ids.remove(&old_ip);
             device_ids.insert(from, id);
         }
@@ -302,8 +304,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
             connections,
         } = &mut *data;
 
-        connections.retain(|_, conn| {
-            if conn.status().discover_count != *discover_count {
+        connections.retain(|id, conn| {
+            let status = &*conn.status();
+            if status.discover_count != *discover_count {
+                info!("Device {} clear at {}", id, status.ip);
                 device_ids.remove(&conn.status().ip);
                 return false;
             }
