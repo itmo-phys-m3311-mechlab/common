@@ -24,21 +24,21 @@ use conc_util::sync::RwLock;
 use defmt::{info, trace};
 use zerocopy::FromBytes;
 
-pub struct Server<C: ConnectionManager<Arc<Self>>, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
+pub struct Server<C: ConnectionManagerNew, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 where
     H::Output: Crc,
 {
     /// To send UDP packets
     pub send: S,
     /// Manage connections
-    pub manager: C,
+    pub manager: C::Output<Arc<Self>>,
     /// AES suite
     aes: A,
     /// CRC suite
     hash: H,
     /// Unique ID of server's packets
     pid: AtomicU32,
-    data: RwLock<ServerData<C::Output>>,
+    data: RwLock<ServerData<<C::Output<Arc<Self>> as ConnectionManager<Arc<Self>>>::Output>>,
 }
 
 pub trait ServerHandle {
@@ -93,6 +93,12 @@ pub trait ConnectionManager<H: ServerHandle> {
 
     /// Removes stale connection from a client.
     fn release(&self, id: u32, stale: Self::Output) -> impl Future<Output = ()>;
+}
+
+pub trait ConnectionManagerNew {
+    type Output<H: ServerHandle>: ConnectionManager<H>;
+
+    fn new<H: ServerHandle>(self) -> Self::Output<H>;
 }
 
 /// Connection to a single client.
@@ -187,12 +193,14 @@ impl<H: ServerHandle, C: ConnectionManager<H>> defmt::Format for ServerTakeError
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<Self>>> Server<C, S, A, CRC, H> {
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManagerNew>
+    Server<C, S, A, CRC, H>
+{
     /// Initializes a new server.
     pub fn new(send: S, manager: C, aes: A, hash: H) -> Self {
         Self {
             send,
-            manager,
+            manager: manager.new::<Arc<Self>>(),
             aes,
             hash,
             pid: AtomicU32::new(0),
@@ -209,7 +217,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<S
         self: &Arc<Self>,
         from: Ipv4Addr,
         data: &mut [u8],
-    ) -> Result<(), ServerTakeError<Arc<Self>, C>> {
+    ) -> Result<(), ServerTakeError<Arc<Self>, C::Output<Arc<Self>>>> {
         trace!("Got packet from {}: {}", from, data);
         let mut packet = match Packet::decode(data, self.aes.decrypt(), (self.hash)()) {
             Ok(ok) => ok,
@@ -328,7 +336,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<S
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Self>> ServerHandle
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManagerNew> ServerHandle
     for Arc<Server<C, S, A, CRC, H>>
 {
     type Error = S::Error;
