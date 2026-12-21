@@ -1,7 +1,7 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, little_endian::U32};
 
 #[repr(C)]
-#[derive(Unaligned, FromBytes, IntoBytes, KnownLayout, Immutable)]
+#[derive(Unaligned, FromBytes, IntoBytes, KnownLayout, Immutable, defmt::Format)]
 pub struct DiscoverServer {
     /// Making the whole packet 16 bytes long.
     pub padding: [u8; 4],
@@ -21,6 +21,18 @@ pub struct DiscoverClient {
     pub kind: U32,
     /// Making the whole packet 32 bytes long.
     pub padding: [u8; 12],
+}
+
+impl defmt::Format for DiscoverClient {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(
+            fmt,
+            "DiscoverClient {{ id: {}, kind: {}, padding: {} }}",
+            self.id.get(),
+            self.kind.get(),
+            self.padding
+        )
+    }
 }
 
 impl super::Payload for DiscoverClient {

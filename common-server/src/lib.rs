@@ -21,6 +21,7 @@ use common::{
     },
 };
 use conc_util::sync::RwLock;
+use defmt::trace;
 use zerocopy::FromBytes;
 
 pub struct Server<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
@@ -41,7 +42,7 @@ where
 }
 
 pub trait ServerHandle {
-    type Error;
+    type Error: fmt::Debug + defmt::Format;
 
     fn send<P: ServerPayload>(
         &self,
@@ -79,7 +80,7 @@ impl<H: ServerHandle> ConnectionStatus<H> {
 }
 
 pub trait NewConnection {
-    type Error<H: ServerHandle>: fmt::Debug;
+    type Error<H: ServerHandle>: fmt::Debug + defmt::Format;
     type Output<H: ServerHandle>: Connection<H>;
 
     /// Create connection to a new client.
@@ -92,7 +93,7 @@ pub trait NewConnection {
 
 /// Connection to a single client.
 pub trait Connection<H: ServerHandle>: Sized {
-    type TakeError: fmt::Debug;
+    type TakeError: fmt::Debug + defmt::Format;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -155,6 +156,33 @@ impl<H: ServerHandle, C: NewConnection> fmt::Debug for ServerTakeError<H, C> {
     }
 }
 
+impl<H: ServerHandle, C: NewConnection> defmt::Format for ServerTakeError<H, C> {
+    fn format(&self, fmt: defmt::Formatter) {
+        match self {
+            ServerTakeError::InvalidPacket { from, error } => {
+                defmt::write!(fmt, "InvalidPacket {{ from: {}, error: {} }}", from, error)
+            }
+            ServerTakeError::InvalidDiscover => defmt::write!(fmt, "InvalidDiscover"),
+            ServerTakeError::UnconnectedIp { from } => {
+                defmt::write!(fmt, "UnconnectedIp {{ from: {} }}", from)
+            }
+            ServerTakeError::InvalidPid { id, old, got } => defmt::write!(
+                fmt,
+                "InvalidPid {{ id: {}, old: {}, got: {} }}",
+                id,
+                old,
+                got
+            ),
+            ServerTakeError::ConnectionNew { from, error } => {
+                defmt::write!(fmt, "ConnectionNew {{ from: {}, error: {} }}", from, error)
+            }
+            ServerTakeError::ConnectionTake { id, error } => {
+                defmt::write!(fmt, "ConnectionTake {{ id: {}, error: {} }}", id, error)
+            }
+        }
+    }
+}
+
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C, S, A, CRC, H> {
     /// Initializes a new server.
     pub fn new(send: S, new_conn: C, aes: A, hash: H) -> Self {
@@ -178,6 +206,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
         from: Ipv4Addr,
         data: &mut [u8],
     ) -> Result<(), ServerTakeError<Arc<Self>, C>> {
+        trace!("Got packet from {}: {}", from, data);
         let mut packet = match Packet::decode(data, self.aes.decrypt(), (self.hash)()) {
             Ok(ok) => ok,
             Err(error) => return Err(ServerTakeError::InvalidPacket { from, error }),
@@ -185,6 +214,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
 
         // usual packets go to underlying connection
         if packet.kind().get() != DiscoverClient::KIND {
+            trace!("Packet from {} is: {}", from, packet);
             let data = self.data.read();
 
             let id = *data
@@ -213,6 +243,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
         let discover = DiscoverClient::mut_from_bytes(packet.payload_mut())
             .map_err(|_| ServerTakeError::InvalidDiscover)?;
         let id = discover.id.get();
+        trace!("Packet from {} is: {}", from, discover);
 
         let mut data = self.data.write();
         let ServerData {

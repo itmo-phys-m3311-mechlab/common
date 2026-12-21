@@ -4,4 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+defmt = "1.2.0"
 zerocopy = { version = "0.8.66", features = ["derive"] }

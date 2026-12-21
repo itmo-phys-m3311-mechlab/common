@@ -19,6 +19,7 @@ use common::{
     },
 };
 use conc_util::sync::RwLock;
+use defmt::trace;
 use zerocopy::FromBytes;
 
 extern crate alloc;
@@ -47,7 +48,7 @@ pub struct Client<
 }
 
 pub trait ClientHandle {
-    type Error: fmt::Debug;
+    type Error: fmt::Debug + defmt::Format;
 
     fn send<P: ClientPayload>(
         &self,
@@ -57,7 +58,7 @@ pub trait ClientHandle {
 }
 
 pub trait NewConnection {
-    type Error<H: ClientHandle>: fmt::Debug;
+    type Error<H: ClientHandle>: fmt::Debug + defmt::Format;
     type Output<H: ClientHandle>: Connection<H>;
 
     /// Create connection to a server.
@@ -68,7 +69,7 @@ pub trait NewConnection {
 }
 
 pub trait Connection<H: ClientHandle>: Sized {
-    type TakeError: fmt::Debug;
+    type TakeError: fmt::Debug + defmt::Format;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -145,6 +146,28 @@ impl<H: ClientHandle, C: NewConnection> fmt::Debug for ClientTakeError<H, C> {
     }
 }
 
+impl<H: ClientHandle, C: NewConnection> defmt::Format for ClientTakeError<H, C> {
+    fn format(&self, fmt: defmt::Formatter) {
+        match self {
+            ClientTakeError::InvalidPacket { from, error } => {
+                defmt::write!(fmt, "InvalidPacket {{ from: {}, error: {} }}", from, error)
+            }
+            ClientTakeError::InvalidDiscover => defmt::write!(fmt, "InvalidDiscover"),
+            ClientTakeError::NotConnected { from } => {
+                defmt::write!(fmt, "NotConnected {{ from: {} }}", from)
+            }
+            ClientTakeError::InvalidPid { old, got } => {
+                defmt::write!(fmt, "InvalidPid {{ old: {}, got: {} }}", old, got)
+            }
+            ClientTakeError::ConnectionNew { from, error } => {
+                defmt::write!(fmt, "ConnectionNew {{ from: {}, error: {} }}", from, error)
+            }
+            ClientTakeError::ConnectionTake(take) => defmt::write!(fmt, "ConnectionTake({})", take),
+            ClientTakeError::DiscoverReply(reply) => defmt::write!(fmt, "DiscoverReply({})", reply),
+        }
+    }
+}
+
 impl<
     const KIND: u32,
     const ID: u32,
@@ -173,6 +196,7 @@ impl<
         from: Ipv4Addr,
         data: &mut [u8],
     ) -> Result<(), ClientTakeError<Arc<Self>, C>> {
+        trace!("Got packet from {}: {}", from, data);
         let mut packet = match Packet::decode(data, self.aes.decrypt(), (self.hash)()) {
             Ok(ok) => ok,
             Err(error) => return Err(ClientTakeError::InvalidPacket { from, error }),
@@ -180,6 +204,8 @@ impl<
 
         // usual packets go to underlying connection
         if packet.kind().get() != DiscoverServer::KIND {
+            trace!("Packet from {} is: {}", from, packet);
+
             let connection = self.connection.read();
             let Some(conn) = connection.as_ref() else {
                 return Err(ClientTakeError::NotConnected { from });
@@ -201,6 +227,7 @@ impl<
         let mut connection = self.connection.write();
         // establish new connection
         let Some(conn) = connection.as_mut() else {
+            trace!("Packet is discover new");
             let status = ConnectionStatus {
                 ip: from,
                 pid: packet.pid().get().into(),
@@ -230,6 +257,7 @@ impl<
         };
 
         // refresh existing connection
+        trace!("Packet is discover refresh");
         let mut conn_status = conn.status_mut();
 
         let got = packet.pid().get();
@@ -285,8 +313,10 @@ impl<
 
     async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
         let pid = self.pid.fetch_add(1, Ordering::SeqCst);
-        let packet: Packet<_> = PacketBuf::new(pid, payload).into();
-        let encode = packet.encode(self.aes.encrypt(), (self.hash)());
+        let packet = PacketBuf::new(pid, payload);
+        trace!("Sending packet to server at {}: {}", to, packet);
+
+        let encode = Into::<Packet<_>>::into(packet).encode(self.aes.encrypt(), (self.hash)());
         self.send.take(to, encode.borrow()).await
     }
 }

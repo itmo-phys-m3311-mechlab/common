@@ -6,4 +6,5 @@ edition = "2024"
 [dependencies]
 common = { path = "../common" }
 conc-util = { version = "0.7.0", default-features = false }
+defmt = { version = "1.2.0", features = ["ip_in_core"] }
 zerocopy = "0.8.66"

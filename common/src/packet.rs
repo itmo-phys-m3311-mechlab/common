@@ -59,6 +59,19 @@ pub struct PacketBuf<P> {
     pub hash: U32,
 }
 
+impl<P: Payload> defmt::Format for PacketBuf<P> {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(
+            fmt,
+            "PacketBuf {{ pid: {}, kind: {}, payload: {}, hash: {} }}",
+            self.pid.get(),
+            self.kind.get(),
+            self.payload,
+            self.hash.get(),
+        )
+    }
+}
+
 impl<P: Payload> PacketBuf<P> {
     /// Creates a new packet with given payload.
     pub fn new(pid: u32, payload: P) -> Self {
@@ -136,7 +149,20 @@ impl<B: ?Sized + Borrow<[u8]>> fmt::Debug for Packet<B> {
     }
 }
 
-#[derive(Debug)]
+impl<B: ?Sized + Borrow<[u8]>> defmt::Format for Packet<B> {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(
+            fmt,
+            "Packet {{ pid: {}, kind: {}, payload: {}, hash: {} }}",
+            self.pid().get(),
+            self.kind().get(),
+            self.payload(),
+            self.hash().get(),
+        )
+    }
+}
+
+#[derive(Debug, defmt::Format)]
 pub enum DecodeError {
     InvalidSize(usize),
     InvalidHash { stored: u32, actual: u32 },
