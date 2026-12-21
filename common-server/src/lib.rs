@@ -24,21 +24,21 @@ use conc_util::sync::RwLock;
 use defmt::{info, trace};
 use zerocopy::FromBytes;
 
-pub struct Server<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
+pub struct Server<C: ConnectionManager<Arc<Self>>, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC>
 where
     H::Output: Crc,
 {
     /// To send UDP packets
     pub send: S,
-    /// To create new connections.
-    pub new_conn: C,
+    /// Manage connections
+    pub manager: C,
     /// AES suite
     aes: A,
     /// CRC suite
     hash: H,
     /// Unique ID of server's packets
     pid: AtomicU32,
-    data: RwLock<ServerData<C::Output<Arc<Self>>>>,
+    data: RwLock<ServerData<C::Output>>,
 }
 
 pub trait ServerHandle {
@@ -79,16 +79,20 @@ impl<H: ServerHandle> ConnectionStatus<H> {
     }
 }
 
-pub trait NewConnection {
-    type Error<H: ServerHandle>: fmt::Debug + defmt::Format;
-    type Output<H: ServerHandle>: Connection<H>;
+pub trait ConnectionManager<H: ServerHandle> {
+    type Error: fmt::Debug + defmt::Format;
+    type Output: Connection<H>;
 
     /// Create connection to a new client.
-    fn new<H: ServerHandle>(
+    fn new(
         &self,
+        id: u32,
         kind: u32,
         status: ConnectionStatus<H>,
-    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error<H>>>;
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>>;
+
+    /// Removes stale connection from a client.
+    fn release(&self, id: u32, stale: Self::Output);
 }
 
 /// Connection to a single client.
@@ -106,7 +110,7 @@ pub trait Connection<H: ServerHandle>: Sized {
     -> impl Future<Output = Result<(), Self::TakeError>>;
 }
 
-pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
+pub enum ServerTakeError<H: ServerHandle, C: ConnectionManager<H>> {
     /// Invalid [packet](Packet) format
     InvalidPacket { from: Ipv4Addr, error: DecodeError },
     /// Invalid [client discover](DiscoverClient) format
@@ -116,15 +120,15 @@ pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     /// Repeated packet ID from known device
     InvalidPid { id: u32, old: u32, got: u32 },
     /// Could not initialize [new connection](Connection::new).
-    ConnectionNew { from: Ipv4Addr, error: C::Error<H> },
+    ConnectionNew { from: Ipv4Addr, error: C::Error },
     /// Could not [take packet](Connection::take).
     ConnectionTake {
         id: u32,
-        error: <C::Output<H> as Connection<H>>::TakeError,
+        error: <C::Output as Connection<H>>::TakeError,
     },
 }
 
-impl<H: ServerHandle, C: NewConnection> fmt::Debug for ServerTakeError<H, C> {
+impl<H: ServerHandle, C: ConnectionManager<H>> fmt::Debug for ServerTakeError<H, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPacket { from, error } => f
@@ -156,7 +160,7 @@ impl<H: ServerHandle, C: NewConnection> fmt::Debug for ServerTakeError<H, C> {
     }
 }
 
-impl<H: ServerHandle, C: NewConnection> defmt::Format for ServerTakeError<H, C> {
+impl<H: ServerHandle, C: ConnectionManager<H>> defmt::Format for ServerTakeError<H, C> {
     fn format(&self, fmt: defmt::Formatter) {
         match self {
             ServerTakeError::InvalidPacket { from, error } => {
@@ -183,12 +187,12 @@ impl<H: ServerHandle, C: NewConnection> defmt::Format for ServerTakeError<H, C> 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C, S, A, CRC, H> {
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<Self>>> Server<C, S, A, CRC, H> {
     /// Initializes a new server.
-    pub fn new(send: S, new_conn: C, aes: A, hash: H) -> Self {
+    pub fn new(send: S, manager: C, aes: A, hash: H) -> Self {
         Self {
             send,
-            new_conn,
+            manager,
             aes,
             hash,
             pid: AtomicU32::new(0),
@@ -259,8 +263,8 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
                 server: self.clone(),
             };
             let conn = self
-                .new_conn
-                .new(discover.kind.get(), status)
+                .manager
+                .new(id, discover.kind.get(), status)
                 .await
                 .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
             connections.insert(id, conn);
@@ -311,7 +315,8 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
                 device_ids.remove(&status.ip);
                 drop(status);
                 // SAFETY: same as above
-                unsafe { connections.remove(&id).unwrap_unchecked() };
+                let conn = unsafe { connections.remove(&id).unwrap_unchecked() };
+                self.manager.release(id, conn);
             }
         }
 
@@ -323,7 +328,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHandle
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Self>> ServerHandle
     for Arc<Server<C, S, A, CRC, H>>
 {
     type Error = S::Error;
