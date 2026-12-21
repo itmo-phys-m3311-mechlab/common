@@ -43,7 +43,7 @@ pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> 
     connection: RwLock<Option<C::Output<Arc<Self>>>>,
 }
 
-pub trait ClientHandle: Clone {
+pub trait ClientHandle: Clone + Send + Sync {
     type Error: fmt::Debug + defmt::Format;
 
     fn send<P: ClientPayload + Send>(
