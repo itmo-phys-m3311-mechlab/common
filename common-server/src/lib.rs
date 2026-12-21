@@ -10,7 +10,7 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use alloc::{collections::BTreeMap, sync::Arc};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use common::{
     cipher::{Aes, Crc},
     io::TakePacket,
@@ -96,10 +96,10 @@ pub trait Connection<H: ServerHandle>: Sized {
     type TakeError: fmt::Debug + defmt::Format;
 
     /// Connection status, used by protocol implementation.
-    fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
+    fn status(&self) -> impl Future<Output = impl Deref<Target = ConnectionStatus<H>>>;
 
     /// Connection status, used by protocol implementation.
-    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<H>>;
+    fn status_mut(&mut self) -> impl Future<Output = impl DerefMut<Target = ConnectionStatus<H>>>;
 
     /// Handle a packet sent by device.
     fn take(&self, kind: u32, data: &mut [u8])
@@ -227,11 +227,8 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
                 .expect("Mismatch between device IDs and connections");
 
             let got = packet.pid().get();
-            check_pid(&conn.status().pid, got).map_err(|old| ServerTakeError::InvalidPid {
-                id,
-                old,
-                got,
-            })?;
+            check_pid(&conn.status().await.pid, got)
+                .map_err(|old| ServerTakeError::InvalidPid { id, old, got })?;
 
             return conn
                 .take(packet.kind().get(), packet.payload_mut())
@@ -276,13 +273,13 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
             .get_mut(&id)
             .expect("Mismatch between device IDs and connections");
 
-        check_pid(&conn.status().pid, pid).map_err(|old| ServerTakeError::InvalidPid {
+        let mut conn_status = conn.status_mut().await;
+        check_pid(&conn_status.pid, pid).map_err(|old| ServerTakeError::InvalidPid {
             id,
             old,
             got: pid,
         })?;
 
-        let mut conn_status = conn.status_mut();
         conn_status.discover_count = *discover_count;
         // migrate to a new IP
         let old_ip = core::mem::replace(&mut conn_status.ip, from);
@@ -304,15 +301,20 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
             connections,
         } = &mut *data;
 
-        connections.retain(|id, conn| {
-            let status = &*conn.status();
+        for id in connections.keys().copied().collect::<Vec<_>>() {
+            // SAFETY: reference to `connection` is held the entire time,
+            // nobody could delete keys we just fetched
+            let conn = unsafe { connections.get(&id).unwrap_unchecked() };
+            let status = conn.status().await;
             if status.discover_count != *discover_count {
                 info!("Device {} clear at {}", id, status.ip);
-                device_ids.remove(&conn.status().ip);
-                return false;
+                device_ids.remove(&status.ip);
+                drop(status);
+                // SAFETY: same as above
+                unsafe { connections.remove(&id).unwrap_unchecked() };
             }
-            true
-        });
+        }
+
         *discover_count = discover_count.wrapping_add(1);
         drop(data);
 

@@ -68,10 +68,10 @@ pub trait Connection<H: ClientHandle>: Sized {
     type TakeError: fmt::Debug + defmt::Format;
 
     /// Connection status, used by protocol implementation.
-    fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
+    fn status(&self) -> impl Future<Output = impl Deref<Target = ConnectionStatus<H>>>;
 
     /// Connection status, used by protocol implementation.
-    fn status_mut(&mut self) -> impl DerefMut<Target = ConnectionStatus<H>>;
+    fn status_mut(&mut self) -> impl Future<Output = impl DerefMut<Target = ConnectionStatus<H>>>;
 
     /// Handle a packet sent by a server.
     fn take(&self, kind: u32, data: &mut [u8])
@@ -201,7 +201,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
             };
 
             let got = packet.pid().get();
-            check_pid(&conn.status().pid, got)
+            check_pid(&conn.status().await.pid, got)
                 .map_err(|old| ClientTakeError::InvalidPid { old, got })?;
 
             return conn
@@ -247,7 +247,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
 
         // refresh existing connection
         trace!("Packet is discover refresh");
-        let mut conn_status = conn.status_mut();
+        let mut conn_status = conn.status_mut().await;
 
         let got = packet.pid().get();
         check_pid(&conn_status.pid, got).map_err(|old| ClientTakeError::InvalidPid { old, got })?;
@@ -271,13 +271,15 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
     }
 
     /// Ensures that connection with server is live.
-    pub fn discover(&self) {
+    pub async fn discover(&self) {
         let mut lock = self.connection.write();
-        if let Some(conn) = lock.as_mut()
-            && !core::mem::replace(&mut conn.status_mut().discovered, false)
-        {
-            info!("Server disconnected from {}", conn.status().ip);
-            lock.take();
+        if let Some(conn) = lock.as_mut() {
+            let mut conn_status = conn.status_mut().await;
+            if !core::mem::replace(&mut conn_status.discovered, false) {
+                info!("Server disconnected from {}", conn_status.ip);
+                drop(conn_status);
+                lock.take();
+            }
         }
     }
 
