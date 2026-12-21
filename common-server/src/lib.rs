@@ -324,8 +324,10 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHa
 
     async fn send<P: ServerPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
         let pid = self.pid.fetch_add(1, Ordering::SeqCst);
-        let packet: Packet<_> = PacketBuf::new(pid, payload).into();
-        let encode = packet.encode(self.aes.encrypt(), (self.hash)());
+        let packet = PacketBuf::new(pid, payload);
+        trace!("Sending packet to client at {}: {}", to, packet);
+
+        let encode = Into::<Packet<_>>::into(packet).encode(self.aes.encrypt(), (self.hash)());
         self.send.take(to, encode.borrow()).await
     }
 }
