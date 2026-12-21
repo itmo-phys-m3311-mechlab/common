@@ -25,8 +25,8 @@ use zerocopy::FromBytes;
 extern crate alloc;
 
 pub struct Client<
-    const KIND: u32,
-    const ID: u32,
+    KIND: Fn() -> u32,
+    ID: Fn() -> u32,
     C: NewConnection,
     S: TakePacket,
     A: Aes,
@@ -45,6 +45,8 @@ pub struct Client<
     pid: AtomicU32,
     /// Connected server
     connection: RwLock<Option<C::Output<Arc<Self>>>>,
+    kind: KIND,
+    id: ID,
 }
 
 pub trait ClientHandle {
@@ -169,8 +171,8 @@ impl<H: ClientHandle, C: NewConnection> defmt::Format for ClientTakeError<H, C> 
 }
 
 impl<
-    const KIND: u32,
-    const ID: u32,
+    KIND: Fn() -> u32,
+    ID: Fn() -> u32,
     S: TakePacket,
     A: Aes,
     CRC: Crc,
@@ -179,7 +181,7 @@ impl<
 > Client<KIND, ID, C, S, A, CRC, H>
 {
     /// Initializes a new client.
-    pub fn new(send: S, new_conn: C, aes: A, hash: H) -> Self {
+    pub fn new(kind: KIND, id: ID, send: S, new_conn: C, aes: A, hash: H) -> Self {
         Self {
             send,
             new_conn,
@@ -187,6 +189,8 @@ impl<
             hash,
             pid: AtomicU32::new(0),
             connection: RwLock::new(None),
+            kind,
+            id,
         }
     }
 
@@ -236,8 +240,8 @@ impl<
             };
 
             let reply = DiscoverClient {
-                id: ID.into(),
-                kind: KIND.into(),
+                id: (self.id)().into(),
+                kind: (self.kind)().into(),
                 padding: [0; 12],
             };
             self.send(from, reply)
@@ -267,7 +271,7 @@ impl<
         conn_status.ip = from;
         drop(conn_status);
         let reply = DiscoverClient {
-            id: ID.into(),
+            id: (self.id)().into(),
             kind: 0.into(),
             padding: [0; 12],
         };
@@ -300,8 +304,8 @@ impl<
 }
 
 impl<
-    const KIND: u32,
-    const ID: u32,
+    KIND: Fn() -> u32,
+    ID: Fn() -> u32,
     S: TakePacket,
     A: Aes,
     CRC: Crc,
