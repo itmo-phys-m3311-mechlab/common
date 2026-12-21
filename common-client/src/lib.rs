@@ -24,15 +24,7 @@ use zerocopy::FromBytes;
 
 extern crate alloc;
 
-pub struct Client<
-    KIND: Fn() -> u32,
-    ID: Fn() -> u32,
-    C: NewConnection,
-    S: TakePacket,
-    A: Aes,
-    CRC: Crc,
-    H: Fn() -> CRC,
-> {
+pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC> {
     /// To send UDP packets
     pub send: S,
     /// To create new connections.
@@ -43,10 +35,12 @@ pub struct Client<
     hash: H,
     /// Unique ID of client's packets
     pid: AtomicU32,
+    /// ID of this device's type.
+    kind: u32,
+    /// ID of this device.
+    id: u32,
     /// Connected server
     connection: RwLock<Option<C::Output<Arc<Self>>>>,
-    kind: KIND,
-    id: ID,
 }
 
 pub trait ClientHandle {
@@ -170,27 +164,18 @@ impl<H: ClientHandle, C: NewConnection> defmt::Format for ClientTakeError<H, C> 
     }
 }
 
-impl<
-    KIND: Fn() -> u32,
-    ID: Fn() -> u32,
-    S: TakePacket,
-    A: Aes,
-    CRC: Crc,
-    H: Fn() -> CRC,
-    C: NewConnection,
-> Client<KIND, ID, C, S, A, CRC, H>
-{
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C, S, A, CRC, H> {
     /// Initializes a new client.
-    pub fn new(kind: KIND, id: ID, send: S, new_conn: C, aes: A, hash: H) -> Self {
+    pub fn new(kind: u32, id: u32, send: S, new_conn: C, aes: A, hash: H) -> Self {
         Self {
             send,
             new_conn,
             aes,
             hash,
             pid: AtomicU32::new(0),
-            connection: RwLock::new(None),
             kind,
             id,
+            connection: RwLock::new(None),
         }
     }
 
@@ -240,8 +225,8 @@ impl<
             };
 
             let reply = DiscoverClient {
-                id: (self.id)().into(),
-                kind: (self.kind)().into(),
+                id: self.id.into(),
+                kind: self.kind.into(),
                 padding: [0; 12],
             };
             self.send(from, reply)
@@ -303,15 +288,8 @@ impl<
     }
 }
 
-impl<
-    KIND: Fn() -> u32,
-    ID: Fn() -> u32,
-    S: TakePacket,
-    A: Aes,
-    CRC: Crc,
-    H: Fn() -> CRC,
-    C: NewConnection,
-> ClientHandle for Arc<Client<KIND, ID, C, S, A, CRC, H>>
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle
+    for Arc<Client<C, S, A, CRC, H>>
 {
     type Error = S::Error;
 
