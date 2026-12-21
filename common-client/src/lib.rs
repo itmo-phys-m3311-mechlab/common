@@ -256,7 +256,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         conn_status.ip = from;
         drop(conn_status);
         let reply = DiscoverClient {
-            id: (self.id)().into(),
+            id: self.id.into(),
             kind: 0.into(),
             padding: [0; 12],
         };
