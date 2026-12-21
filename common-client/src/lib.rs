@@ -1,7 +1,8 @@
 #![no_std]
 
 use core::{
-    fmt::Debug,
+    borrow::Borrow,
+    fmt,
     net::Ipv4Addr,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU32, Ordering},
@@ -11,7 +12,7 @@ use alloc::sync::Arc;
 use common::{
     cipher::{Aes, Crc},
     io::TakePacket,
-    packet::{OwnedPacket, Packet, check_pid},
+    packet::{DecodeError, Packet, PacketBuf, check_pid},
     payload::{
         ClientPayload, Payload,
         discover::{DiscoverClient, DiscoverServer},
@@ -46,7 +47,7 @@ pub struct Client<
 }
 
 pub trait ClientHandle {
-    type Error: Debug;
+    type Error: fmt::Debug;
 
     fn send<P: ClientPayload>(
         &self,
@@ -56,7 +57,7 @@ pub trait ClientHandle {
 }
 
 pub trait NewConnection {
-    type Error<H: ClientHandle>: Debug;
+    type Error<H: ClientHandle>: fmt::Debug;
     type Output<H: ClientHandle>: Connection<H>;
 
     /// Create connection to a server.
@@ -67,7 +68,7 @@ pub trait NewConnection {
 }
 
 pub trait Connection<H: ClientHandle>: Sized {
-    type TakeError;
+    type TakeError: fmt::Debug;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -101,7 +102,7 @@ impl<H: ClientHandle> ConnectionStatus<H> {
 
 pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     /// Invalid [packet](Packet) format
-    InvalidPacket { from: Ipv4Addr },
+    InvalidPacket { from: Ipv4Addr, error: DecodeError },
     /// Invalid [server discover](DiscoverServer) format
     InvalidDiscover,
     /// Receiving non-discovery data without being connected
@@ -114,6 +115,34 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     ConnectionTake(<C::Output<H> as Connection<H>>::TakeError),
     /// Could not send reply to a server discovery
     DiscoverReply(H::Error),
+}
+
+impl<H: ClientHandle, C: NewConnection> fmt::Debug for ClientTakeError<H, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPacket { from, error } => f
+                .debug_struct("InvalidPacket")
+                .field("from", from)
+                .field("error", error)
+                .finish(),
+            Self::InvalidDiscover => write!(f, "InvalidDiscover"),
+            Self::NotConnected { from } => {
+                f.debug_struct("NotConnected").field("from", from).finish()
+            }
+            Self::InvalidPid { old, got } => f
+                .debug_struct("InvalidPid")
+                .field("old", old)
+                .field("got", got)
+                .finish(),
+            Self::ConnectionNew { from, error } => f
+                .debug_struct("ConnectionNew")
+                .field("from", from)
+                .field("error", error)
+                .finish(),
+            Self::ConnectionTake(arg0) => f.debug_tuple("ConnectionTake").field(arg0).finish(),
+            Self::DiscoverReply(arg0) => f.debug_tuple("DiscoverReply").field(arg0).finish(),
+        }
+    }
 }
 
 impl<
@@ -144,8 +173,9 @@ impl<
         from: Ipv4Addr,
         data: &mut [u8],
     ) -> Result<(), ClientTakeError<Arc<Self>, C>> {
-        let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
-            return Err(ClientTakeError::InvalidPacket { from });
+        let mut packet = match Packet::decode(data, self.aes.decrypt(), (self.hash)()) {
+            Ok(ok) => ok,
+            Err(error) => return Err(ClientTakeError::InvalidPacket { from, error }),
         };
 
         // usual packets go to underlying connection
@@ -160,12 +190,12 @@ impl<
                 .map_err(|old| ClientTakeError::InvalidPid { old, got })?;
 
             return conn
-                .take(packet.kind().get(), packet.data_mut())
+                .take(packet.kind().get(), packet.payload_mut())
                 .await
                 .map_err(ClientTakeError::ConnectionTake);
         }
 
-        DiscoverServer::mut_from_bytes(packet.data_mut())
+        DiscoverServer::mut_from_bytes(packet.payload_mut())
             .map_err(|_| ClientTakeError::InvalidDiscover)?;
 
         let mut connection = self.connection.write();
@@ -245,11 +275,8 @@ impl<
 
     async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
         let pid = self.pid.fetch_add(1, Ordering::SeqCst);
-
-        let mut payload = OwnedPacket::new(pid, payload);
-        let data = payload
-            .as_packet_mut()
-            .encode(self.aes.encrypt(), (self.hash)());
-        self.send.take(to, data).await
+        let packet: Packet<_> = PacketBuf::new(pid, payload).into();
+        let encode = packet.encode(self.aes.encrypt(), (self.hash)());
+        self.send.take(to, encode.borrow()).await
     }
 }

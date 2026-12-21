@@ -3,7 +3,8 @@
 extern crate alloc;
 
 use core::{
-    fmt::Debug,
+    borrow::Borrow,
+    fmt,
     net::Ipv4Addr,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU32, Ordering},
@@ -13,7 +14,7 @@ use alloc::{collections::BTreeMap, sync::Arc};
 use common::{
     cipher::{Aes, Crc},
     io::TakePacket,
-    packet::{OwnedPacket, Packet, check_pid},
+    packet::{DecodeError, Packet, PacketBuf, check_pid},
     payload::{
         Payload, ServerPayload,
         discover::{DiscoverClient, DiscoverServer},
@@ -78,7 +79,7 @@ impl<H: ServerHandle> ConnectionStatus<H> {
 }
 
 pub trait NewConnection {
-    type Error<H: ServerHandle>: Debug;
+    type Error<H: ServerHandle>: fmt::Debug;
     type Output<H: ServerHandle>: Connection<H>;
 
     /// Create connection to a new client.
@@ -91,7 +92,7 @@ pub trait NewConnection {
 
 /// Connection to a single client.
 pub trait Connection<H: ServerHandle>: Sized {
-    type TakeError: Debug;
+    type TakeError: fmt::Debug;
 
     /// Connection status, used by protocol implementation.
     fn status(&self) -> impl Deref<Target = ConnectionStatus<H>>;
@@ -106,7 +107,7 @@ pub trait Connection<H: ServerHandle>: Sized {
 
 pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     /// Invalid [packet](Packet) format
-    InvalidPacket { from: Ipv4Addr },
+    InvalidPacket { from: Ipv4Addr, error: DecodeError },
     /// Invalid [client discover](DiscoverClient) format
     InvalidDiscover,
     /// Receiving non-discovery data from unknown IP
@@ -122,12 +123,14 @@ pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     },
 }
 
-impl<H: ServerHandle, C: NewConnection> Debug for ServerTakeError<H, C> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl<H: ServerHandle, C: NewConnection> fmt::Debug for ServerTakeError<H, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidPacket { from } => {
-                f.debug_struct("InvalidPacket").field("from", from).finish()
-            }
+            Self::InvalidPacket { from, error } => f
+                .debug_struct("InvalidPacket")
+                .field("from", from)
+                .field("error", error)
+                .finish(),
             Self::InvalidDiscover => write!(f, "InvalidDiscover"),
             Self::UnconnectedIp { from } => {
                 f.debug_struct("UnconnectedIp").field("from", from).finish()
@@ -175,8 +178,9 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
         from: Ipv4Addr,
         data: &mut [u8],
     ) -> Result<(), ServerTakeError<Arc<Self>, C>> {
-        let Some(mut packet) = Packet::decode(data, self.aes.decrypt(), (self.hash)()) else {
-            return Err(ServerTakeError::InvalidPacket { from });
+        let mut packet = match Packet::decode(data, self.aes.decrypt(), (self.hash)()) {
+            Ok(ok) => ok,
+            Err(error) => return Err(ServerTakeError::InvalidPacket { from, error }),
         };
 
         // usual packets go to underlying connection
@@ -200,13 +204,13 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
             })?;
 
             return conn
-                .take(packet.kind().get(), packet.data_mut())
+                .take(packet.kind().get(), packet.payload_mut())
                 .await
                 .map_err(|error| ServerTakeError::ConnectionTake { id, error });
         }
 
         let pid = packet.pid().get();
-        let discover = DiscoverClient::mut_from_bytes(packet.data_mut())
+        let discover = DiscoverClient::mut_from_bytes(packet.payload_mut())
             .map_err(|_| ServerTakeError::InvalidDiscover)?;
         let id = discover.id.get();
 
@@ -288,11 +292,9 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ServerHa
     type Error = S::Error;
 
     async fn send<P: ServerPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
-        let pid = self.pid.fetch_add(1, Ordering::SeqCst).into();
-        let mut payload = OwnedPacket::new(pid, payload);
-        let data = payload
-            .as_packet_mut()
-            .encode(self.aes.encrypt(), (self.hash)());
-        self.send.take(to, data).await
+        let pid = self.pid.fetch_add(1, Ordering::SeqCst);
+        let packet: Packet<_> = PacketBuf::new(pid, payload).into();
+        let encode = packet.encode(self.aes.encrypt(), (self.hash)());
+        self.send.take(to, encode.borrow()).await
     }
 }
