@@ -46,7 +46,7 @@ pub struct Client<
 }
 
 pub trait ClientHandle {
-    type Error;
+    type Error: Debug;
 
     fn send<P: ClientPayload>(
         &self,
