@@ -28,6 +28,8 @@ where
 {
     /// To send UDP packets
     pub send: S,
+    /// To create new connections.
+    pub new_conn: C,
     /// AES suite
     aes: A,
     /// CRC suite
@@ -81,6 +83,7 @@ pub trait NewConnection {
 
     /// Create connection to a new client.
     fn new<H: ServerHandle>(
+        &self,
         kind: u32,
         status: ConnectionStatus<H>,
     ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
@@ -151,9 +154,10 @@ impl<H: ServerHandle, C: NewConnection> Debug for ServerTakeError<H, C> {
 
 impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C, S, A, CRC, H> {
     /// Initializes a new server.
-    pub fn new(send: S, aes: A, hash: H) -> Self {
+    pub fn new(send: S, new_conn: C, aes: A, hash: H) -> Self {
         Self {
             send,
+            new_conn,
             aes,
             hash,
             pid: AtomicU32::new(0),
@@ -221,7 +225,9 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Server<C
                 discover_count: *discover_count,
                 server: self.clone(),
             };
-            let conn = C::new(discover.kind.get(), status)
+            let conn = self
+                .new_conn
+                .new(discover.kind.get(), status)
                 .await
                 .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
             connections.insert(id, conn);

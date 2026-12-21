@@ -32,6 +32,8 @@ pub struct Client<
 > {
     /// To send UDP packets
     pub send: S,
+    /// To create new connections.
+    pub new_conn: C,
     /// AES suite
     aes: A,
     /// CRC suite
@@ -58,6 +60,7 @@ pub trait NewConnection {
 
     /// Create connection to a server.
     fn new<H: ClientHandle>(
+        &self,
         status: ConnectionStatus<H>,
     ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
 }
@@ -123,9 +126,10 @@ impl<
 > Client<KIND, ID, C, S, A, CRC, H>
 {
     /// Initializes a new client.
-    pub fn new(send: S, aes: A, hash: H) -> Self {
+    pub fn new(send: S, new_conn: C, aes: A, hash: H) -> Self {
         Self {
             send,
+            new_conn,
             aes,
             hash,
             pid: AtomicU32::new(0),
@@ -182,7 +186,9 @@ impl<
                 .await
                 .map_err(ClientTakeError::DiscoverReply)?;
 
-            let conn = C::new(status)
+            let conn = self
+                .new_conn
+                .new(status)
                 .await
                 .map_err(|error| ClientTakeError::ConnectionNew { from, error })?;
 
