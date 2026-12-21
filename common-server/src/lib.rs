@@ -84,7 +84,7 @@ pub trait ConnectionManager<H: ServerHandle> {
     type Output: Connection<H>;
 
     /// Create connection to a new client.
-    fn new(
+    fn acquire(
         &self,
         id: u32,
         kind: u32,
@@ -92,7 +92,7 @@ pub trait ConnectionManager<H: ServerHandle> {
     ) -> impl Future<Output = Result<Self::Output, Self::Error>>;
 
     /// Removes stale connection from a client.
-    fn release(&self, id: u32, stale: Self::Output);
+    fn release(&self, id: u32, stale: Self::Output) -> impl Future<Output = ()>;
 }
 
 /// Connection to a single client.
@@ -264,7 +264,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<S
             };
             let conn = self
                 .manager
-                .new(id, discover.kind.get(), status)
+                .acquire(id, discover.kind.get(), status)
                 .await
                 .map_err(|error| ServerTakeError::ConnectionNew { from, error })?;
             connections.insert(id, conn);
@@ -316,7 +316,7 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: ConnectionManager<Arc<S
                 drop(status);
                 // SAFETY: same as above
                 let conn = unsafe { connections.remove(&id).unwrap_unchecked() };
-                self.manager.release(id, conn);
+                self.manager.release(id, conn).await;
             }
         }
 
