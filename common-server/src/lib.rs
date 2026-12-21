@@ -78,7 +78,7 @@ impl<H: ServerHandle> ConnectionStatus<H> {
 }
 
 pub trait NewConnection {
-    type Error: Debug;
+    type Error<H: ServerHandle>: Debug;
     type Output<H: ServerHandle>: Connection<H>;
 
     /// Create connection to a new client.
@@ -86,7 +86,7 @@ pub trait NewConnection {
         &self,
         kind: u32,
         status: ConnectionStatus<H>,
-    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
+    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error<H>>>;
 }
 
 /// Connection to a single client.
@@ -114,7 +114,7 @@ pub enum ServerTakeError<H: ServerHandle, C: NewConnection> {
     /// Repeated packet ID from known device
     InvalidPid { id: u32, old: u32, got: u32 },
     /// Could not initialize [new connection](Connection::new).
-    ConnectionNew { from: Ipv4Addr, error: C::Error },
+    ConnectionNew { from: Ipv4Addr, error: C::Error<H> },
     /// Could not [take packet](Connection::take).
     ConnectionTake {
         id: u32,

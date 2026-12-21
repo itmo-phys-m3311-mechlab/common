@@ -1,6 +1,7 @@
 #![no_std]
 
 use core::{
+    fmt::Debug,
     net::Ipv4Addr,
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicU32, Ordering},
@@ -55,14 +56,14 @@ pub trait ClientHandle {
 }
 
 pub trait NewConnection {
-    type Error;
+    type Error<H: ClientHandle>: Debug;
     type Output<H: ClientHandle>: Connection<H>;
 
     /// Create connection to a server.
     fn new<H: ClientHandle>(
         &self,
         status: ConnectionStatus<H>,
-    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error>>;
+    ) -> impl Future<Output = Result<Self::Output<H>, Self::Error<H>>>;
 }
 
 pub trait Connection<H: ClientHandle>: Sized {
@@ -108,7 +109,7 @@ pub enum ClientTakeError<H: ClientHandle, C: NewConnection> {
     /// Repeated packet ID from known server
     InvalidPid { old: u32, got: u32 },
     /// Could not initialize [new connection](Connection::new).
-    ConnectionNew { from: Ipv4Addr, error: C::Error },
+    ConnectionNew { from: Ipv4Addr, error: C::Error<H> },
     /// Could not [take packet](Connection::take).
     ConnectionTake(<C::Output<H> as Connection<H>>::TakeError),
     /// Could not send reply to a server discovery
