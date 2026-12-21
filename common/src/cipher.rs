@@ -32,7 +32,7 @@ pub trait AesDecrypt {
     }
 }
 
-pub trait Aes {
+pub trait Aes: Sync + Send {
     fn encrypt(&self) -> impl AesEncrypt;
     fn decrypt(&self) -> impl AesDecrypt;
 }

@@ -24,7 +24,7 @@ use zerocopy::FromBytes;
 
 extern crate alloc;
 
-pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC> {
+pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC + Send + Sync> {
     /// To send UDP packets
     pub send: S,
     /// To create new connections.
@@ -43,17 +43,17 @@ pub struct Client<C: NewConnection, S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> 
     connection: RwLock<Option<C::Output<Arc<Self>>>>,
 }
 
-pub trait ClientHandle {
+pub trait ClientHandle: Clone {
     type Error: fmt::Debug + defmt::Format;
 
-    fn send<P: ClientPayload>(
-        &self,
+    fn send<P: ClientPayload + Send>(
+        self,
         to: Ipv4Addr,
         payload: P,
-    ) -> impl Future<Output = Result<(), Self::Error>>;
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
-pub trait NewConnection {
+pub trait NewConnection: Send + Sync {
     type Error<H: ClientHandle>: fmt::Debug + defmt::Format;
     type Output<H: ClientHandle>: Connection<H>;
 
@@ -64,7 +64,7 @@ pub trait NewConnection {
     ) -> impl Future<Output = Result<Self::Output<H>, Self::Error<H>>>;
 }
 
-pub trait Connection<H: ClientHandle>: Sized {
+pub trait Connection<H: ClientHandle>: Sized + Send + Sync {
     type TakeError: fmt::Debug + defmt::Format;
 
     /// Connection status, used by protocol implementation.
@@ -92,8 +92,8 @@ pub struct ConnectionStatus<H> {
 
 impl<H: ClientHandle> ConnectionStatus<H> {
     /// Send a packet to the server.
-    pub async fn take<P: ClientPayload>(&self, payload: P) -> Result<(), H::Error> {
-        self.client.send(self.ip, payload).await
+    pub async fn take<P: ClientPayload + Send>(&self, payload: P) -> Result<(), H::Error> {
+        self.client.clone().send(self.ip, payload).await
     }
 }
 
@@ -164,7 +164,7 @@ impl<H: ClientHandle, C: NewConnection> defmt::Format for ClientTakeError<H, C> 
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C, S, A, CRC, H> {
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC + Send + Sync, C: NewConnection> Client<C, S, A, CRC, H> {
     /// Initializes a new client.
     pub fn new(kind: u32, id: u32, send: S, new_conn: C, aes: A, hash: H) -> Self {
         Self {
@@ -229,7 +229,8 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
                 kind: self.kind.into(),
                 padding: [0; 12],
             };
-            self.send(from, reply)
+            self.clone()
+                .send(from, reply)
                 .await
                 .map_err(ClientTakeError::DiscoverReply)?;
 
@@ -265,7 +266,8 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
         };
         drop(connection);
 
-        self.send(from, reply)
+        self.clone()
+            .send(from, reply)
             .await
             .map_err(ClientTakeError::DiscoverReply)
     }
@@ -294,12 +296,12 @@ impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> Client<C
     }
 }
 
-impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC, C: NewConnection> ClientHandle
+impl<S: TakePacket, A: Aes, CRC: Crc, H: Fn() -> CRC + Send + Sync, C: NewConnection> ClientHandle
     for Arc<Client<C, S, A, CRC, H>>
 {
     type Error = S::Error;
 
-    async fn send<P: ClientPayload>(&self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
+    async fn send<P: ClientPayload + Send>(self, to: Ipv4Addr, payload: P) -> Result<(), S::Error> {
         let pid = self.pid.fetch_add(1, Ordering::SeqCst);
         let packet = PacketBuf::new(pid, payload);
         trace!("Sending packet to server at {}: {}", to, packet);
